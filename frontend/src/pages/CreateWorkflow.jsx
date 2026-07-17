@@ -1,102 +1,103 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createWorkflow } from '../services/workflows';
-import { ArrowLeft, Save } from 'lucide-react';
+import { ArrowLeft, Save, AlertCircle } from 'lucide-react';
+import WorkflowBuilder from '../components/workflow/WorkflowBuilder';
 
 export default function CreateWorkflow() {
   const [name, setName] = useState('');
-  const [jsonContent, setJsonContent] = useState('{\n  "nodes": [],\n  "edges": []\n}');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const navigate = useNavigate();
+  const builderRef = useRef(null);
+
+  const handleCanvasChange = () => {
+    setHasUnsavedChanges(true);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    
-    let parsedJson;
-    try {
-      parsedJson = JSON.parse(jsonContent);
-    } catch (err) {
-      setError('Invalid JSON format');
+
+    if (!name.trim()) {
+      setError('Workflow name is required.');
       return;
     }
 
+    // Pull the current canvas state from the builder via ref
+    const flowJson = builderRef.current?.getJson() || { nodes: [], edges: [] };
+
     setLoading(true);
     try {
-      await createWorkflow({ workflow_name: name, workflow_json: parsedJson });
+      await createWorkflow({ workflow_name: name, workflow_json: flowJson });
+      setHasUnsavedChanges(false);
       navigate('/dashboard');
     } catch (err) {
-      setError('Failed to create workflow');
+      setError('Failed to create workflow. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
-      <div className="max-w-4xl mx-auto">
-        <button
-          onClick={() => navigate('/dashboard')}
-          className="flex items-center text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white mb-6"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Dashboard
-        </button>
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex flex-col">
+      {/* ── Top bar ─────────────────────────────────────────────────────── */}
+      <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-4 flex items-center justify-between flex-shrink-0">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => navigate('/dashboard')}
+            className="flex items-center text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white transition-colors text-sm"
+          >
+            <ArrowLeft className="w-4 h-4 mr-1.5" />
+            Back
+          </button>
 
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-            <h2 className="text-xl font-bold text-gray-900 dark:text-white">Create Workflow</h2>
-          </div>
-          
-          <form onSubmit={handleSubmit} className="p-6">
-            {error && (
-              <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 px-4 py-3 rounded-md text-sm">
-                {error}
-              </div>
-            )}
+          <div className="h-5 w-px bg-gray-200 dark:bg-gray-700" />
 
-            <div className="mb-6">
-              <label htmlFor="name" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Workflow Name
-              </label>
-              <input
-                type="text"
-                id="name"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                placeholder="e.g., Data Processing Pipeline"
-              />
-            </div>
+          {/* Workflow name input inline in header */}
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setHasUnsavedChanges(true);
+            }}
+            placeholder="Workflow name…"
+            className="text-lg font-semibold text-gray-900 dark:text-white bg-transparent border-0 border-b-2 border-transparent focus:border-blue-500 outline-none px-1 py-0.5 w-72 transition-colors"
+          />
 
-            <div className="mb-6">
-              <label htmlFor="json" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Workflow Configuration (JSON)
-              </label>
-              <textarea
-                id="json"
-                required
-                value={jsonContent}
-                onChange={(e) => setJsonContent(e.target.value)}
-                rows={10}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 font-mono text-sm dark:bg-gray-700 dark:text-white"
-              />
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={loading}
-                className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50"
-              >
-                <Save className="w-4 h-4 mr-2" />
-                {loading ? 'Saving...' : 'Save Workflow'}
-              </button>
-            </div>
-          </form>
+          {/* Unsaved indicator */}
+          {hasUnsavedChanges && (
+            <span className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 font-medium">
+              <AlertCircle className="w-3.5 h-3.5" />
+              Unsaved changes
+            </span>
+          )}
         </div>
+
+        <div className="flex items-center gap-3">
+          {error && (
+            <span className="text-sm text-red-500 dark:text-red-400">{error}</span>
+          )}
+          <button
+            onClick={handleSubmit}
+            disabled={loading || !hasUnsavedChanges && name.trim() === ''}
+            className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-xl shadow-sm text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+          >
+            <Save className="w-4 h-4 mr-2" />
+            {loading ? 'Saving…' : 'Save Workflow'}
+          </button>
+        </div>
+      </div>
+
+      {/* ── Builder canvas (fills remaining height) ──────────────────────── */}
+      <div className="flex-1 overflow-hidden">
+        <WorkflowBuilder
+          ref={builderRef}
+          initialJson={null}
+          onChange={handleCanvasChange}
+        />
       </div>
     </div>
   );
