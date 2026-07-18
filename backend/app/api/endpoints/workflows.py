@@ -6,7 +6,9 @@ from app.api import deps
 from app.crud import crud_workflow
 from app.models.user import User
 from app.schemas.workflow import WorkflowCreate, WorkflowResponse, WorkflowUpdate, WorkflowExecutionResponse
+from app.schemas.plan import GraphStatsSchema, ExecutionStepSchema, WorkflowPlanResponse
 from app.services.workflow_executor import WorkflowExecutor
+from app.engine.planner.planner import WorkflowPlanner
 
 router = APIRouter()
 
@@ -112,3 +114,57 @@ def execute_workflow(
     # Simulate immediate completion for now
     execution = executor.complete_execution(execution_id=execution.id, logs=[{"message": "Execution finished successfully"}])
     return execution
+
+
+@router.post("/{id}/plan", response_model=WorkflowPlanResponse)
+def plan_workflow(
+    *,
+    db: Session = Depends(deps.get_db),
+    id: int,
+    current_user: User = Depends(deps.get_current_user)
+) -> Any:
+    """
+    Phase 5 — Generate an execution plan for a workflow.
+
+    Validates the workflow graph and returns a structured execution plan.
+    This endpoint does NOT execute the workflow.
+
+    Returns
+    -------
+    WorkflowPlanResponse
+        Always returns a structured response. Check ``is_valid`` to determine
+        whether planning succeeded. Errors are listed in ``errors``.
+    """
+    workflow = crud_workflow.get_workflow_by_id(db=db, workflow_id=id)
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if workflow.user_id != current_user.id:
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+
+    planner = WorkflowPlanner()
+    plan = planner.plan(
+        workflow_id=id,
+        workflow_json=workflow.workflow_json or {},
+    )
+
+    return WorkflowPlanResponse(
+        workflow_id=plan.workflow_id,
+        is_valid=plan.is_valid,
+        errors=plan.errors,
+        warnings=plan.warnings,
+        stats=GraphStatsSchema(
+            node_count=plan.stats["node_count"],
+            edge_count=plan.stats["edge_count"],
+            node_types=plan.stats["node_types"],
+        ),
+        steps=[
+            ExecutionStepSchema(
+                order=step.order,
+                node_id=step.node_id,
+                type=step.type,
+                label=step.label,
+                data=step.data,
+            )
+            for step in plan.steps
+        ],
+    )

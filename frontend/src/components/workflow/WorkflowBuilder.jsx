@@ -33,6 +33,17 @@ import {
 
 import { Trash2, Info } from 'lucide-react';
 
+// ─── Graph integrity helper ─────────────────────────────────────────────────
+// filterEdges maintains graph integrity by removing edges whose source or
+// target nodes no longer exist in the current node list.  It is applied on
+// load (to strip orphaned edges from old saves), on every node deletion, and
+// immediately before saving so the JSON sent to the backend always satisfies:
+//   ∀ edge ∈ edges : edge.source ∈ nodeIds ∧ edge.target ∈ nodeIds
+const filterEdges = (nodes, edges) => {
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  return edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+};
+
 // ─── Default edge style ──────────────────────────────────────────────────────
 const DEFAULT_EDGE_OPTIONS = {
   style: { strokeWidth: 2, stroke: '#94a3b8' },
@@ -54,9 +65,8 @@ function NodePropertiesPanel({ node, onChange, onClose }) {
     <div className="absolute right-0 top-0 bottom-0 w-72 bg-white border-l border-gray-200 shadow-xl z-10 flex flex-col overflow-hidden rounded-r-xl">
       {/* Panel header */}
       <div
-        className={`flex items-center justify-between px-4 py-3 bg-gradient-to-r ${
-          getNodeDefinition(type)?.gradient || 'from-gray-500 to-gray-600'
-        }`}
+        className={`flex items-center justify-between px-4 py-3 bg-gradient-to-r ${getNodeDefinition(type)?.gradient || 'from-gray-500 to-gray-600'
+          }`}
       >
         <span className="text-sm font-bold text-white uppercase tracking-wide">
           {getNodeDefinition(type)?.label || type} Properties
@@ -247,6 +257,7 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [reactFlowInstance, setReactFlowInstance] = useState(null);
+  const reactFlowInstanceRef = useRef(null);
   const [selectedNode, setSelectedNode] = useState(null);
   // Note: node ID generation is handled by createNode() in nodeRegistry.js
 
@@ -267,16 +278,50 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
       resetNodeCounter(maxId + 1);
 
       setNodes(flowNodes);
-      setEdges(flowEdges);
+      // Strip any orphaned edges that reference nodes absent from this save.
+      setEdges(filterEdges(flowNodes, flowEdges));
     }
+
+    // After loading, defer fitView so React Flow re-measures the container
+    // once the flexbox layout has fully settled. Without this, the viewport
+    // is calculated against the pre-paint container size.
+    const rafId = requestAnimationFrame(() => {
+      reactFlowInstanceRef.current?.fitView({ padding: 0.2 });
+    });
+    return () => cancelAnimationFrame(rafId);
   }, [initialJson]);
+
+  // ── Keep instance ref in sync (avoids stale-closure in effects) ─────────
+  useEffect(() => {
+    reactFlowInstanceRef.current = reactFlowInstance;
+  }, [reactFlowInstance]);
+
+  // ── Post-mount viewport recalculation ───────────────────────────────────
+  // React Flow's onInit fires during the first commit, before the browser has
+  // finished painting the flex/grid container to its final dimensions.  A
+  // double-rAF (two animation frames) ensures we recalculate after layout is
+  // stable — this fixes the 75%-width bug seen when creating a new workflow.
+  useEffect(() => {
+    if (!reactFlowInstance) return;
+    let rafId = requestAnimationFrame(() => {
+      rafId = requestAnimationFrame(() => {
+        reactFlowInstance.fitView({ padding: 0.2 });
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [reactFlowInstance]);
 
   // ── Expose getJson() to parent via ref ───────────────────────────────────
   useImperativeHandle(ref, () => ({
     getJson: () => {
-      if (!reactFlowInstance) return { nodes, edges };
+      if (!reactFlowInstance) {
+        // Fallback: sanitise in-state edges before returning.
+        return { nodes, edges: filterEdges(nodes, edges) };
+      }
       const flow = reactFlowInstance.toObject();
-      return { nodes: flow.nodes, edges: flow.edges };
+      // Apply filterEdges immediately before saving so the JSON sent to the
+      // backend always has every edge's source and target in the node list.
+      return { nodes: flow.nodes, edges: filterEdges(flow.nodes, flow.edges) };
     },
   }));
 
@@ -349,14 +394,15 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
         setNodes((nds) => {
-          const filtered = nds.filter((n) => !n.selected);
-          if (filtered.length !== nds.length) notifyChange();
-          return filtered;
-        });
-        setEdges((eds) => {
-          const filtered = eds.filter((e) => !e.selected);
-          if (filtered.length !== eds.length) notifyChange();
-          return filtered;
+          const remaining = nds.filter((n) => !n.selected);
+          if (remaining.length !== nds.length) {
+            notifyChange();
+            // Purge any edge that lost a connected node — React Flow may not
+            // auto-select edges when only the node is selected, so we run
+            // filterEdges to guarantee graph integrity after every deletion.
+            setEdges((eds) => filterEdges(remaining, eds));
+          }
+          return remaining;
         });
         setSelectedNode(null);
       }
@@ -367,12 +413,13 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
   // ── Delete selected node via toolbar ────────────────────────────────────
   const deleteSelectedNode = useCallback(() => {
     if (!selectedNode) return;
-    setNodes((nds) => nds.filter((n) => n.id !== selectedNode.id));
-    setEdges((eds) =>
-      eds.filter(
-        (e) => e.source !== selectedNode.id && e.target !== selectedNode.id
-      )
-    );
+    setNodes((nds) => {
+      const remaining = nds.filter((n) => n.id !== selectedNode.id);
+      // Run filterEdges so all edges connected to the removed node are
+      // purged in the same state update, maintaining graph integrity.
+      setEdges((eds) => filterEdges(remaining, eds));
+      return remaining;
+    });
     setSelectedNode(null);
     notifyChange();
   }, [selectedNode, setNodes, setEdges, notifyChange]);
@@ -412,7 +459,10 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
   );
 
   return (
-    <div className="flex h-full" onKeyDown={onKeyDown} tabIndex={-1}>
+    <div
+      className="flex flex-1 h-full min-h-0 overflow-hidden"
+      onKeyDown={onKeyDown}
+      tabIndex={-1}>
       {/* ── Left palette — driven by NODE_DEFINITIONS from nodeRegistry.js ── */}
       <div className="w-56 flex-shrink-0 bg-gray-50 border-r border-gray-200 p-3 flex flex-col gap-2 overflow-y-auto">
         <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest px-1 mb-1">
@@ -466,7 +516,7 @@ const WorkflowBuilder = forwardRef(function WorkflowBuilder(
       </div>
 
       {/* ── Canvas area ──────────────────────────────────────────────────── */}
-      <div className="relative flex-1" ref={reactFlowWrapper}>
+      <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden" ref={reactFlowWrapper}>
         <ReactFlow
           nodes={nodes}
           edges={edges}

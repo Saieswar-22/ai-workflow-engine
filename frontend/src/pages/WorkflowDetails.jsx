@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getWorkflow, executeWorkflow, updateWorkflow } from '../services/workflows';
+import { getWorkflow, executeWorkflow, updateWorkflow, planWorkflow } from '../services/workflows';
 import {
   ArrowLeft,
   Play,
@@ -13,6 +13,8 @@ import {
   Loader2,
   Save,
   AlertCircle,
+  ListOrdered,
+  AlertTriangle,
 } from 'lucide-react';
 import WorkflowBuilder from '../components/workflow/WorkflowBuilder';
 
@@ -31,6 +33,12 @@ export default function WorkflowDetails() {
   const [execError, setExecError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+
+  // ── Plan state ─────────────────────────────────────────────────────────────
+  const [plan, setPlan] = useState(null);
+  const [planning, setPlanning] = useState(false);
+  const [planError, setPlanError] = useState('');
+  const [showPlan, setShowPlan] = useState(false);
 
   // Track whether the builder has been initialised with data (to avoid
   // triggering onChange during the initial load).
@@ -90,6 +98,23 @@ export default function WorkflowDetails() {
     }
   };
 
+  // ── Generate execution plan ──────────────────────────────────────────────
+  const handlePlan = async () => {
+    setPlanning(true);
+    setPlanError('');
+    setPlan(null);
+    try {
+      const result = await planWorkflow(id);
+      setPlan(result);
+      setShowPlan(true);
+    } catch (err) {
+      setPlanError('Failed to generate plan. Is the backend running?');
+      setTimeout(() => setPlanError(''), 5000);
+    } finally {
+      setPlanning(false);
+    }
+  };
+
   // ── Execute workflow ─────────────────────────────────────────────────────
   const handleExecute = async () => {
     setExecuting(true);
@@ -129,7 +154,7 @@ export default function WorkflowDetails() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex flex-col">
+    <div className="h-screen bg-gray-50 dark:bg-gray-900 flex flex-col overflow-hidden">
 
       {/* ── Top bar ──────────────────────────────────────────────────────── */}
       <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-3 flex items-center justify-between flex-shrink-0">
@@ -164,14 +189,14 @@ export default function WorkflowDetails() {
               {success}
             </span>
           )}
-          {(execError || saveError) && (
+          {(execError || saveError || planError) && (
             <span className="flex items-center gap-1 text-xs text-red-500 font-medium">
               <XCircle className="w-3.5 h-3.5" />
-              {execError || saveError}
+              {execError || saveError || planError}
             </span>
           )}
 
-          {/* Save button — enabled only when there are unsaved changes */}
+          {/* Save button */}
           <button
             onClick={handleSave}
             disabled={saving || !hasUnsavedChanges}
@@ -179,6 +204,16 @@ export default function WorkflowDetails() {
           >
             <Save className="w-3.5 h-3.5 mr-1.5" />
             {saving ? 'Saving…' : 'Save'}
+          </button>
+
+          {/* Generate Plan */}
+          <button
+            onClick={handlePlan}
+            disabled={planning}
+            className="inline-flex items-center px-3 py-1.5 text-sm font-semibold rounded-lg shadow-sm text-white bg-violet-600 hover:bg-violet-700 disabled:opacity-50 transition-colors focus:outline-none focus:ring-2 focus:ring-violet-500 focus:ring-offset-2"
+          >
+            <ListOrdered className="w-3.5 h-3.5 mr-1.5" />
+            {planning ? 'Planning…' : 'Generate Plan'}
           </button>
 
           {/* Run workflow */}
@@ -197,7 +232,7 @@ export default function WorkflowDetails() {
       <div className="flex flex-1 overflow-hidden">
 
         {/* ── Visual canvas ───────────────────────────────────────────── */}
-        <div className="flex-1 overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-hidden">
           <WorkflowBuilder
             ref={builderRef}
             initialJson={workflow.workflow_json}
@@ -231,6 +266,109 @@ export default function WorkflowDetails() {
               </div>
             </div>
           </div>
+
+          {/* ── Execution Plan Preview ──────────────────────────────────── */}
+          {showPlan && plan && (
+            <div className="border-b border-gray-100 dark:border-gray-700">
+              {/* Panel header */}
+              <div className="px-5 py-3 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                  <ListOrdered className="w-4 h-4 text-violet-500" />
+                  Execution Plan
+                </h3>
+                <button
+                  onClick={() => setShowPlan(false)}
+                  className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 text-xs"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="px-4 pb-4 space-y-3">
+
+                {/* Stats row */}
+                <div className="flex gap-2 flex-wrap">
+                  <span className="text-[10px] bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-full font-medium">
+                    {plan.stats.node_count} nodes
+                  </span>
+                  <span className="text-[10px] bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-full font-medium">
+                    {plan.stats.edge_count} edges
+                  </span>
+                  {plan.is_valid
+                    ? <span className="text-[10px] bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 px-2 py-0.5 rounded-full font-medium flex items-center gap-1">
+                        <CheckCircle className="w-2.5 h-2.5" /> Valid
+                      </span>
+                    : <span className="text-[10px] bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 px-2 py-0.5 rounded-full font-medium flex items-center gap-1">
+                        <XCircle className="w-2.5 h-2.5" /> Invalid
+                      </span>
+                  }
+                </div>
+
+                {/* Validation errors */}
+                {plan.errors.length > 0 && (
+                  <div className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 p-2.5 space-y-1">
+                    <p className="text-[10px] font-bold text-red-600 dark:text-red-400 uppercase tracking-wide">Errors</p>
+                    {plan.errors.map((err, i) => (
+                      <p key={i} className="text-[10px] text-red-600 dark:text-red-400 leading-relaxed flex gap-1">
+                        <XCircle className="w-3 h-3 flex-shrink-0 mt-0.5" />
+                        {err}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {/* Warnings */}
+                {plan.warnings.length > 0 && (
+                  <div className="rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-2.5 space-y-1">
+                    <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wide">Warnings</p>
+                    {plan.warnings.map((w, i) => (
+                      <p key={i} className="text-[10px] text-amber-600 dark:text-amber-400 leading-relaxed flex gap-1">
+                        <AlertTriangle className="w-3 h-3 flex-shrink-0 mt-0.5" />
+                        {w}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {/* Execution steps */}
+                {plan.steps.length > 0 && (
+                  <div className="space-y-1.5">
+                    {plan.steps.map((step) => {
+                      const typeColors = {
+                        start:      'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
+                        prompt:     'bg-violet-100  text-violet-700  dark:bg-violet-900/30  dark:text-violet-400',
+                        apiRequest: 'bg-sky-100     text-sky-700     dark:bg-sky-900/30     dark:text-sky-400',
+                        output:     'bg-amber-100   text-amber-700   dark:bg-amber-900/30   dark:text-amber-400',
+                      };
+                      const colorClass = typeColors[step.type] || 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300';
+
+                      return (
+                        <div
+                          key={step.order}
+                          className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-800/60 border border-gray-100 dark:border-gray-700"
+                        >
+                          <span className="w-5 h-5 flex-shrink-0 rounded-full bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-400 text-[10px] font-bold flex items-center justify-center">
+                            {step.order}
+                          </span>
+                          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 ${colorClass}`}>
+                            {step.type}
+                          </span>
+                          <span className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                            {step.label || step.node_id}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* No steps (invalid graph) */}
+                {plan.steps.length === 0 && plan.is_valid && (
+                  <p className="text-[10px] text-gray-400 italic">No steps — add nodes to your workflow.</p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Execution History */}
           <div className="flex-1 overflow-hidden flex flex-col">

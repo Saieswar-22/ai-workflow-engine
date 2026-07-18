@@ -29,3 +29,8 @@ export const executeWorkflow = async (id) => {
   const response = await api.post(`/workflows/${id}/execute`);
   return response.data;
 };
+
+export const planWorkflow = async (id) => {
+  const response = await api.post(`/workflows/${id}/plan`);
+  return response.data;
+};
